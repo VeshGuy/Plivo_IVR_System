@@ -154,7 +154,7 @@ def welcome():
         play_beep=False,
     )
     # The prompt must be nested inside <GetDigits> so Plivo plays it while collecting input.
-    get_digits.add_speak("Welcome to InspireWorks. For English, press 1. Para Español, presione 2.")
+    get_digits.add_speak("Welcome to Plivo. For English, press 1. Para Español, presione 2.")
     response.add(get_digits)
     
     xml = response.to_string(pretty=True)
@@ -225,7 +225,7 @@ def final_action():
     if digits == '1':
         # Play audio message
         logger.info("POST /ivr/final-action - playing audio message (lang=%s)", lang)
-        response.add_speak("Hi, this is Plivo. I am Sarvesh, how can I help you today?")
+        response.add_speak("Hi, I am Sarvesh, how can I help you today?")
         # Play local audio file from IVR_Voice/welcome.mp3
         response.add_play((BASE_URL or "").rstrip("/") + "/ivr-voice/welcome.mp3")
         response.add_speak("Thank you for listening. Goodbye!")
@@ -233,19 +233,16 @@ def final_action():
         # Connect to live associate
         logger.info("POST /ivr/final-action - dialing associate (configured=%s)", "yes" if ASSOCIATE_NUMBER else "no")
         response.add_speak("Connecting you to a live associate.")
-        # IMPORTANT: ResponseElement.add_dial() does NOT take the phone number as its first arg.
-        # The number must be nested as <Dial><Number>...</Number></Dial>.
         associate = normalize_e164(ASSOCIATE_NUMBER)
         if associate != (ASSOCIATE_NUMBER or ""):
             logger.warning("POST /ivr/final-action - normalized ASSOCIATE_NUMBER %r -> %r", ASSOCIATE_NUMBER, associate)
 
-        # Use callback_url to log dial outcome WITHOUT changing call flow.
-        # (Using action= would transfer call control to that URL after Dial ends.)
+        # Use action= to capture dial completion and provide fallback behavior
         dial = DialElement(
             timeout=30,
             caller_id=normalize_e164(PLIVO_SENDER_ID),
-            callback_url=(BASE_URL or "").rstrip("/") + "/ivr/dial-status",
-            callback_method="POST",
+            action=(BASE_URL or "").rstrip("/") + "/ivr/dial-result",
+            method="POST",
         )
         dial.add_number(associate)
         response.add(dial)
@@ -278,6 +275,39 @@ def final_action():
     
     xml = response.to_string(pretty=True)
     logger.debug("%s /ivr/final-action - Plivo XML:\n%s", request.method, xml)
+    return xml, 200, {'Content-Type': 'text/xml'}
+
+
+@app.route('/ivr/dial-result', methods=['GET', 'POST'])
+def dial_result():
+    """
+    Handle the result of the Dial action.
+    Provides graceful fallback if associate is busy/unreachable.
+    """
+    dial_status = request.values.get('DialStatus', 'unknown')
+    lang = request.args.get('lang', 'en')
+    
+    logger.info("%s /ivr/dial-result - DialStatus=%s lang=%s", request.method, dial_status, lang)
+    
+    response = ResponseElement()
+    
+    if dial_status == 'completed':
+        # Call was successfully connected and completed
+        logger.info("POST /ivr/dial-result - dial completed successfully")
+        if lang == 'en':
+            response.add_speak("Thank you for calling. Goodbye!")
+        else:
+            response.add_speak("Gracias por llamar. ¡Adiós!")
+    else:
+        # Dial failed (busy, no-answer, failed, etc.)
+        logger.warning("POST /ivr/dial-result - dial failed with status: %s", dial_status)
+        if lang == 'en':
+            response.add_speak("Sorry, the associate is unavailable. Please try again later. Goodbye!")
+        else:
+            response.add_speak("Lo sentimos, el asociado no está disponible. Por favor, intente más tarde. ¡Adiós!")
+    
+    xml = response.to_string(pretty=True)
+    logger.debug("%s /ivr/dial-result - Plivo XML:\n%s", request.method, xml)
     return xml, 200, {'Content-Type': 'text/xml'}
 
 
